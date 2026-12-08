@@ -1,3 +1,4 @@
+import sys
 import jwt
 import json
 import getpass
@@ -28,9 +29,16 @@ class Pytune:
     def load_tokenfile(self, tokenfile):
         try:
             with open(tokenfile, 'r') as f:
-                    data = json.load(f)
-        except:
-                self.logger.error('failed to load token file')
+                data = json.load(f)
+        except FileNotFoundError:
+            self.logger.error(f'token file not found: {tokenfile} (generate it with roadtx, e.g. roadtx gettokens ...)')
+            sys.exit(1)
+        except json.JSONDecodeError as e:
+            self.logger.error(f'token file is not valid JSON: {tokenfile} ({e})')
+            sys.exit(1)
+        except Exception as e:
+            self.logger.error(f'failed to load token file: {tokenfile} ({e})')
+            sys.exit(1)
         return data
        
     def get_password(self, password):
