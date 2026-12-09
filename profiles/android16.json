@@ -1,0 +1,17 @@
+{
+  "name": "Android 16 (Pixel 9 Pro)",
+  "_comment": "Google Pixel 9 Pro on Android 16 (API 36). randomize_ids gives each enrolled device unique serial/IMEI/MAC/Android ID.",
+  "os": "Android",
+  "os_version": "16.0.0",
+  "api_level": 36,
+  "manufacturer": "Google",
+  "model": "Pixel 9 Pro",
+  "oem": "Google",
+  "device_type": "caiman",
+  "hardware_version": "caiman",
+  "build_number": "BP2A.250605.031",
+  "security_patch": "2025-06-05",
+  "processor_arch": "arm64-v8a",
+  "language": "en-US",
+  "randomize_ids": true
+}

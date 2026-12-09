@@ -1,0 +1,17 @@
+{
+  "name": "Windows 11 (Dell Latitude 7450)",
+  "_comment": "Windows 11 24H2 on a Dell laptop. processor_arch 9 = x64/AMD64 (0 = x86, 12 = ARM64). randomize_ids gives each device a unique MAC.",
+  "os": "Windows",
+  "os_version": "10.0.26100.2314",
+  "os_platform": "Windows 11 Enterprise",
+  "os_edition": "4",
+  "manufacturer": "Dell Inc.",
+  "oem": "Dell Inc.",
+  "model": "Latitude 7450",
+  "device_type": "Latitude 7450",
+  "hardware_version": "1.0.0",
+  "firmware_version": "1.15.0",
+  "processor_arch": "9",
+  "language": "en-US",
+  "randomize_ids": true
+}

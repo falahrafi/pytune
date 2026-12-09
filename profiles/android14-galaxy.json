@@ -1,0 +1,17 @@
+{
+  "name": "Android 14 (Galaxy S24)",
+  "_comment": "Samsung Galaxy S24 on Android 14. Copy this file to make your own device profiles.",
+  "os": "Android",
+  "os_version": "14.0.0",
+  "api_level": 34,
+  "manufacturer": "samsung",
+  "model": "SM-S921B",
+  "oem": "samsung",
+  "device_type": "e1s",
+  "hardware_version": "s5e9945",
+  "build_number": "UP1A.231005.007",
+  "security_patch": "2024-08-01",
+  "processor_arch": "arm64-v8a",
+  "language": "en-US",
+  "randomize_ids": true
+}

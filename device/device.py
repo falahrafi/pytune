@@ -42,6 +42,59 @@ class Device:
         self.device_auth.auth.proxies = proxy
         self.device_auth.auth.verify = False
 
+    # Attributes a device profile may override. Subclasses set sensible defaults
+    # in their own __init__; a profile (see apply_profile) replaces any of these.
+    _PROFILE_ATTRS = (
+        # shared / Android
+        'os_version', 'ssp_version', 'api_level', 'manufacturer', 'model', 'oem',
+        'device_type', 'hardware_version', 'build_number', 'serial_number',
+        'imei', 'wifi_mac', 'security_patch', 'processor_arch', 'language',
+        'android_id',
+        # Windows
+        'firmware_version', 'os_platform', 'os_edition', 'mac',
+    )
+
+    def apply_profile(self, profile):
+        """Override device attributes from a profile dict (loaded from JSON).
+
+        Only keys present (and non-null) are applied, so a partial profile just
+        tweaks a few fields. `randomize_ids: true` gives this device unique
+        hardware identifiers so a fleet doesn't look like clones.
+        """
+        if not profile:
+            return
+        # Warn if the profile targets a different OS than this device (e.g. a
+        # Windows profile applied to an Android device) — Intune rejects the
+        # resulting inconsistent payload.
+        want_os = profile.get('os')
+        if want_os and self.os and str(want_os).strip().capitalize() != self.os and self.logger:
+            self.logger.info(f'warning: profile is for {want_os} but device OS is {self.os} '
+                             f'(enrollment will likely be rejected)')
+        for key in self._PROFILE_ATTRS:
+            if profile.get(key) is not None:
+                setattr(self, key, profile[key])
+        if profile.get('randomize_ids'):
+            self.randomize_ids()
+        name = profile.get('name')
+        if name and self.logger:
+            self.logger.info(f'applied device profile: {name}')
+
+    def randomize_ids(self):
+        """Give this device unique hardware identifiers (only sets attrs it has)."""
+        import random
+        if hasattr(self, 'serial_number'):
+            self.serial_number = ''.join(random.choice('0123456789ABCDEF') for _ in range(12))
+        if hasattr(self, 'imei'):
+            # 15-digit numeric, like a real IMEI (not Luhn-valid, but well-formed)
+            self.imei = ''.join(random.choice('0123456789') for _ in range(15))
+        if hasattr(self, 'wifi_mac'):
+            self.wifi_mac = '02:00:00:%02x:%02x:%02x' % tuple(random.randint(0, 255) for _ in range(3))
+        if hasattr(self, 'android_id'):
+            self.android_id = ''.join(random.choice('0123456789abcdef') for _ in range(16))
+        if hasattr(self, 'mac'):
+            # Windows reports MAC in dash-separated upper-hex form
+            self.mac = '02-00-00-%02X-%02X-%02X' % tuple(random.randint(0, 255) for _ in range(3))
+
     def entra_join(self, username, password, access_token, deviceticket):
         devicereg = 'urn:ms-drs:enterpriseregistration.windows.net'
         if access_token:

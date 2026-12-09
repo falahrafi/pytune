@@ -15,6 +15,24 @@ class Android(Device):
         self.provider_name = 'AndroidEnrollment'
         self.cname = 'ConfigMgrEnroll'
 
+        # Device attributes reported to Intune. These are the defaults (an Android
+        # 8.1 emulator); override any of them with a profile (see --profile /
+        # Device.apply_profile). The API level must match the OS version.
+        self.api_level = 27                     # Android 8.1 = API 27
+        self.manufacturer = 'Google'
+        self.model = 'Android SDK built for x86'
+        self.oem = 'Google Android SDK built for x86'
+        self.device_type = 'sdk_gphone_x86'
+        self.hardware_version = 'ranchu'
+        self.build_number = 'OSM1.180201.007'
+        self.serial_number = 'PYTUNE'
+        self.imei = '00000000000000'
+        self.wifi_mac = '02:00:00:44:55:66'
+        self.security_patch = '2018-01-05'
+        self.processor_arch = 'x86'
+        self.language = 'en-US'
+        self.android_id = '371a184e7e106668'
+
     def generate_initial_syncml(self, sessionid, imei):
         syncml_data = self.generate_syncml_header(1, sessionid, imei)
         syncml_data["SyncML"]["SyncBody"] = { 
@@ -93,13 +111,13 @@ class Android(Device):
                         <ac:Value>{self.deviceid}</ac:Value>
                     </ac:ContextItem>
                     <ac:ContextItem Name="MobileEquipmentId">
-                        <ac:Value>00000000000000</ac:Value>
+                        <ac:Value>{self.imei}</ac:Value>
                     </ac:ContextItem>
                     <ac:ContextItem Name="SerialNumber">
-                        <ac:Value>PYTUNE</ac:Value>
+                        <ac:Value>{self.serial_number}</ac:Value>
                     </ac:ContextItem>
                     <ac:ContextItem Name="Manufacturer">
-                        <ac:Value>Google</ac:Value>
+                        <ac:Value>{self.manufacturer}</ac:Value>
                     </ac:ContextItem>
                 </ac:AdditionalContext>
             </wst:RequestSecurityToken>
@@ -125,11 +143,11 @@ class Android(Device):
         data = {
             f"./DevInfo/Lang": {
                 "Format": "chr",
-                "Data": "en-US"
+                "Data": self.language
             },
             f"./DevInfo/Man": {
                 "Format": "chr",
-                "Data": "Google"
+                "Data": self.manufacturer
             },
             f"./DevDetail/SwV": {
                 "Format": "chr",
@@ -165,15 +183,15 @@ class Android(Device):
             },
             f"./Device/DevInfo/Man": {
                 "Format": "chr",
-                "Data": "Google"
+                "Data": self.manufacturer
             },
             f"./Device/DevInfo/Mod": {
                 "Format": "chr",
-                "Data": "Android SDK built for x86"
+                "Data": self.model
             },
             f"./DevInfo/Mod": {
                 "Format": "chr",
-                "Data": "Android SDK built for x86"
+                "Data": self.model
             },
             f"./Device/DevDetail/Ext/Microsoft/KnoxStandardCapable": {
                 "Format": "bool",
@@ -189,19 +207,19 @@ class Android(Device):
             },
             f"./Device/Vendor/MSFT/DeviceInformation/APILevel": {
                 "Format": "int",
-                "Data": "27"
+                "Data": str(self.api_level)
             },
             f"./Device/DevDetail/Ext/Microsoft/GoogleServicesAndroidId": {
                 "Format": "chr",
-                "Data": "371a184e7e106668"
+                "Data": self.android_id
             },        
             f"./Device/DevDetail/Ext/Microsoft/IMEI": {
                 "Format": "chr",
-                "Data": "00000000000000"
+                "Data": self.imei
             },        
             f"./Device/DevDetail/Ext/Microsoft/SerialNumber": {
                 "Format": "chr",
-                "Data": "PYTUNE"
+                "Data": self.serial_number
             },        
             f"./Device/DevDetail/Ext/Microsoft/PNSType": {
                 "Format": "chr",
@@ -221,7 +239,7 @@ class Android(Device):
             },
             f"./Device/DevInfo/Lang": {
                 "Format": "chr",
-                "Data": "en-US"
+                "Data": self.language
             },
             f"./Device/Vendor/MSFT/GooglePlayServices/IsAvailable": {
                 "Format": "bool",
@@ -269,15 +287,15 @@ class Android(Device):
             },        
             f"./Device/DevDetail/Ext/Microsoft/WifiMac": {
                 "Format": "chr",
-                "Data": "02:00:00:44:55:66"
+                "Data": self.wifi_mac
             },
             f"./Device/Vendor/MSFT/DeviceLock/DevicePolicyManager/IsAndroidSecurityLevelPatched": {
                 "Format": "chr",
-                "Data": "2018-01-05"
+                "Data": self.security_patch
             },  
             f"./Device/DevDetail/Ext/Microsoft/BuildNumber": {
                 "Format": "chr",
-                "Data": "OSM1.180201.007"
+                "Data": self.build_number
             },  
             f"./Device/Vendor/MSFT/DeviceLock/DevicePolicyManager/StorageEncryptionStatus": {
                 "Format": "int",
@@ -293,15 +311,15 @@ class Android(Device):
             },
             f"./Device/DevDetail/HwV": {
                 "Format": "chr",
-                "Data": "ranchu"
+                "Data": self.hardware_version
             },
             f"./Device/DevDetail/DevTyp": {
                 "Format": "chr",
-                "Data": "sdk_gphone_x86"
+                "Data": self.device_type
             },
             f"./Device/DevDetail/OEM": {
                 "Format": "chr",
-                "Data": "Google Android SDK built for x86"
+                "Data": self.oem
             },
             f"./User/{self.uid}/Vendor/MSFT/DeviceLock/Provider/SCConfigMgr/MaxDevicePasswordFailedAttempts": {
                 "Format": "int",
@@ -329,7 +347,7 @@ class Android(Device):
             },
             f"./DevDetail/Ext/Microsoft/ProcessorArchitecture": {
                 "Format": "chr",
-                "Data": "x86"
+                "Data": self.processor_arch
             },
             f"./User/{self.uid}/Vendor/MSFT/WorkProfileLock/Provider/SCConfigMgr/ResetPasswordTokenStatus": {
                 "Format": "chr",

@@ -46,7 +46,21 @@ class Pytune:
             password = getpass.getpass("Enter your password: ")
         return password
 
-    def new_device(self, os, device_name, username, password, refresh_token, certpfx, proxy):
+    def load_profile(self, path):
+        """Load a device-attribute profile (JSON) or return None if no path given."""
+        if not path:
+            return None
+        try:
+            with open(path, 'r') as f:
+                return json.load(f)
+        except FileNotFoundError:
+            self.logger.error(f'profile file not found: {path}')
+            sys.exit(1)
+        except json.JSONDecodeError as e:
+            self.logger.error(f'profile file is not valid JSON: {path} ({e})')
+            sys.exit(1)
+
+    def new_device(self, os, device_name, username, password, refresh_token, certpfx, proxy, profile=None):
         prt = None
         session_key = None
         tenant = None
@@ -69,10 +83,12 @@ class Pytune:
             device = Windows(self.logger, os, device_name, deviceid, uid, tenant, prt, session_key, proxy)
         elif os == 'Linux':
             device = Linux(self.logger, os, device_name, deviceid, uid, tenant, prt, session_key, proxy)
+        if profile:
+            device.apply_profile(profile)
         return device
 
-    def entra_join(self, username, password, access_token, tokenfile, device_name, os, deviceticket, proxy):
-        device = self.new_device(os, device_name, None, None, None, None, proxy)
+    def entra_join(self, username, password, access_token, tokenfile, device_name, os, deviceticket, proxy, profile=None):
+        device = self.new_device(os, device_name, None, None, None, None, proxy, profile)
 
         if tokenfile:
             access_token = self.load_tokenfile(tokenfile).get('accessToken')
@@ -88,11 +104,11 @@ class Pytune:
         device.entra_delete(certpfx)
         return
 
-    def enroll_intune(self, os, device_name, username, password, refresh_token, tokenfile, certpfx, proxy, is_device, is_hybrid):
+    def enroll_intune(self, os, device_name, username, password, refresh_token, tokenfile, certpfx, proxy, is_device, is_hybrid, profile=None):
         if tokenfile:
             refresh_token = self.load_tokenfile(tokenfile).get('refreshToken')
 
-        device = self.new_device(os, device_name, username, password, refresh_token, certpfx, proxy)
+        device = self.new_device(os, device_name, username, password, refresh_token, certpfx, proxy, profile)
 
         if not certpfx:
             if not username or not password:
@@ -101,11 +117,11 @@ class Pytune:
             _, refresh_token = gettokens(username, password, '9ba1a5c7-f17a-4de9-a1f1-6178c8d51223', 'https://graph.microsoft.com/', proxy)
         device.enroll_intune(certpfx, refresh_token, is_device, is_hybrid)
 
-    def checkin(self, os, device_name, username, password, refresh_token, tokenfile, certpfx, mdmpfx, hwhash, proxy):
+    def checkin(self, os, device_name, username, password, refresh_token, tokenfile, certpfx, mdmpfx, hwhash, proxy, profile=None):
         if tokenfile:
             refresh_token = self.load_tokenfile(tokenfile).get('refreshToken')
 
-        device = self.new_device(os, device_name, username, password, refresh_token, certpfx, proxy)
+        device = self.new_device(os, device_name, username, password, refresh_token, certpfx, proxy, profile)
         device.hwhash = hwhash
         device.checkin(mdmpfx)
         return
@@ -149,6 +165,7 @@ def main():
     entra_join_parser.add_argument('-d', '--device_name', required=True, action='store', help='device name')
     entra_join_parser.add_argument('-o', '--os', required=True, action='store', help='os')
     entra_join_parser.add_argument('-D', '--deviceticket', required=False, action='store', help='device ticket')
+    entra_join_parser.add_argument('--profile', required=False, action='store', help='device attribute profile JSON (see profiles/)')
     
     entra_delete_parser = subparsers.add_parser('entra_delete', help='delete device from Entra ID')
     entra_delete_parser.add_argument('-c', '--certpfx', required=True, action='store', help='device cert pfx path')
@@ -163,6 +180,7 @@ def main():
     enroll_intune_parser.add_argument('-o', '--os', required=True, action='store', help='os')
     enroll_intune_parser.add_argument('--device_token', action='store_true', help='use device token for enrollment')
     enroll_intune_parser.add_argument('--hybrid', action='store_true', help='impersonate Entra hybrid joined device')
+    enroll_intune_parser.add_argument('--profile', required=False, action='store', help='device attribute profile JSON (see profiles/)')
 
     checkin_parser = subparsers.add_parser('checkin', help='checkin to Intune')
     checkin_parser.add_argument('-u', '--username', action='store', help='username')
@@ -174,6 +192,7 @@ def main():
     checkin_parser.add_argument('-d', '--device_name', required=True, action='store', help='device name')
     checkin_parser.add_argument('-o', '--os', required=True, action='store', help='os')
     checkin_parser.add_argument('-H', '--hwhash', required=False, action='store', help='Autopilot hardware hash')
+    checkin_parser.add_argument('--profile', required=False, action='store', help='device attribute profile JSON (see profiles/)')
 
     retire_intune_parser = subparsers.add_parser('retire_intune', help='retire device from Intune')
     retire_intune_parser.add_argument('-u', '--username', action='store', help='username')
@@ -210,13 +229,16 @@ def main():
     pytune = Pytune(logger)
 
     if args.command == 'entra_join':
-        pytune.entra_join(args.username, args.password, args.access_token, args.tokenfile, args.device_name, args.os, args.deviceticket, proxy)
+        profile = pytune.load_profile(args.profile)
+        pytune.entra_join(args.username, args.password, args.access_token, args.tokenfile, args.device_name, args.os, args.deviceticket, proxy, profile)
     if args.command == 'entra_delete':
         pytune.entra_delete(args.certpfx, proxy)
     if args.command == 'enroll_intune':
-        pytune.enroll_intune(args.os, args.device_name, args.username, args.password, args.refresh_token, args.tokenfile, args.certpfx, proxy, args.device_token, args.hybrid)
+        profile = pytune.load_profile(args.profile)
+        pytune.enroll_intune(args.os, args.device_name, args.username, args.password, args.refresh_token, args.tokenfile, args.certpfx, proxy, args.device_token, args.hybrid, profile)
     if args.command == 'checkin':
-        pytune.checkin(args.os, args.device_name, args.username, args.password, args.refresh_token, args.tokenfile, args.certpfx, args.mdmpfx, args.hwhash, proxy)
+        profile = pytune.load_profile(args.profile)
+        pytune.checkin(args.os, args.device_name, args.username, args.password, args.refresh_token, args.tokenfile, args.certpfx, args.mdmpfx, args.hwhash, proxy, profile)
     if args.command == 'retire_intune':
         pytune.retire_intune(args.os, args.username, args.password, args.refresh_token, args.tokenfile, args.certpfx, proxy)
     if args.command == 'check_compliant':

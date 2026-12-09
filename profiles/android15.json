@@ -1,0 +1,17 @@
+{
+  "name": "Android 15 (Pixel 9)",
+  "_comment": "Google Pixel 9 on Android 15. randomize_ids gives each enrolled device unique serial/IMEI/MAC/Android ID so a fleet looks like distinct phones.",
+  "os": "Android",
+  "os_version": "15.0.0",
+  "api_level": 35,
+  "manufacturer": "Google",
+  "model": "Pixel 9",
+  "oem": "Google",
+  "device_type": "tokay",
+  "hardware_version": "tokay",
+  "build_number": "AP3A.241005.015",
+  "security_patch": "2024-10-05",
+  "processor_arch": "arm64-v8a",
+  "language": "en-US",
+  "randomize_ids": true
+}

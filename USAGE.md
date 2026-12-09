@@ -264,8 +264,9 @@ in Intune); pass `--no-checkin` to enroll only.
 
 Useful flags: `--continue-on-error` (don't stop on the first failure),
 `--seed N` (reproducible names), `--prefix NAME` (custom-style prefix),
-`--no-checkin` (skip the check-in step), `-v/--verbose` (show full
-pytune/roadtx output per device). Run `python bulk_enroll.py -h` for all options.
+`--no-checkin` (skip the check-in step), `--profile FILE` (device profile —
+OS version / model / etc., see §8), `-v/--verbose` (show full pytune/roadtx
+output per device). Run `python bulk_enroll.py -h` for all options.
 
 ### Progress + report
 
@@ -490,7 +491,95 @@ git-ignored; delete them when finished.
 
 ---
 
-## 8. Other commands
+## 8. Device profiles — customize OS version, model, serial, etc.
+
+By default every fake Android device reports the attributes of an Android 8.1
+emulator (OS `8.2.0`, model `Android SDK built for x86`, serial `PYTUNE`, …). A
+**device profile** — a small JSON file — overrides those, so your devices show up
+in Intune as, say, Android 15 Pixels instead. Shipped in [`profiles/`](profiles/):
+
+| Profile | Device |
+|---------|--------|
+| `profiles/android16.json` | Android 16, Google Pixel 9 Pro |
+| `profiles/android15.json` | Android 15, Google Pixel 9 |
+| `profiles/android14-galaxy.json` | Android 14, Samsung Galaxy S24 |
+| `profiles/android8-emulator.json` | Android — the built-in defaults (reference / template) |
+| `profiles/windows11.json` | Windows 11, Dell Latitude 7450 |
+| `profiles/windows10-vm.json` | Windows — the built-in defaults (reference / template) |
+
+Each profile declares its own `os`, so in a bulk run you just pass `--profile` and
+the OS is set for you (Android profiles enroll Android devices, Windows profiles
+enroll Windows devices).
+
+**Use it in a bulk run** (applies to every device). You don't pass `--os` — it's
+**inferred from the profile** (each profile declares its `os`):
+
+```powershell
+# Android 15 fleet  (OS inferred: Android)
+python bulk_enroll.py --users-file users.csv --per-user 15 --continue-on-error --profile profiles/android15.json
+
+# Windows 11 fleet  (OS inferred: Windows)
+python bulk_enroll.py --users-file users.csv --per-user 15 --continue-on-error --profile profiles/windows11.json
+```
+
+> If you pass `--os` *and* a profile and they disagree (e.g. `--os Android` with a
+> Windows profile), the run **stops with an error** rather than enrolling a
+> mismatched device that Intune would reject. Passing a matching `--os` is fine but
+> redundant. (Direct `pytune.py` calls still require `-o`; a mismatch there prints a
+> warning.)
+
+**Use it on a single command** (`entra_join`, `enroll_intune`, `checkin` all accept `--profile`):
+
+```powershell
+python pytune.py enroll_intune -o Android -d LoadTest-0001 -f .roadtools_auth -c LoadTest-0001.pfx --profile profiles/android15.json
+python pytune.py checkin       -o Android -d LoadTest-0001 -m LoadTest-0001_mdm.pfx          --profile profiles/android15.json
+```
+
+> Apply the **same** profile at `enroll_intune` **and** `checkin` — the OS version
+> is sent at enrollment *and* re-reported at check-in, so a mismatch looks odd.
+
+### What a profile can set
+
+Any subset of these keys (omit a key to keep the default):
+
+| Key | Meaning | Example |
+|-----|---------|---------|
+| `os_version` | OS version shown in Intune | `"15.0.0"` |
+| `api_level` | Android API level — **must match `os_version`** | `35` (Android 15) |
+| `manufacturer` / `oem` | maker | `"Google"` |
+| `model` | device model | `"Pixel 9"` |
+| `device_type` / `hardware_version` | board / codename | `"tokay"` |
+| `build_number` | OS build | `"AP3A.241005.015"` |
+| `security_patch` | patch level | `"2024-10-05"` |
+| `processor_arch` | CPU arch | `"arm64-v8a"` |
+| `serial_number` / `imei` / `wifi_mac` / `android_id` | hardware identifiers | — |
+| `language` | locale | `"en-US"` |
+| `randomize_ids` | if `true`, give **each** device unique serial/IMEI/MAC/Android ID | `true` |
+| `name` | label logged when the profile is applied | `"Android 15 (Pixel 9)"` |
+| `os` | which OS the profile targets — sets `--os` for you in bulk runs | `"Android"` / `"Windows"` |
+
+**API level ↔ OS version:** 9→28, 10→29, 11→30, 12→31, 13→33, 14→34, 15→35. Set
+both together or Intune shows a mismatched device.
+
+**`randomize_ids`** is recommended for load tests: without it every device reports
+the same serial/IMEI/MAC (harmless — Intune keys on the unique Entra device ID —
+but they look like clones). With it, each device gets distinct, well-formed
+identifiers. The `android15` and `android14-galaxy` profiles enable it.
+
+**Windows profiles** use a few different keys (Windows has no `api_level`/`imei`):
+`os_platform` (e.g. `"Windows 11 Enterprise"`), `os_edition` (`"4"` = Enterprise),
+`firmware_version`, `mac` (dash form, e.g. `00-00-00-00-00-00`), and
+`processor_arch` as a number (`"9"` = x64, `"0"` = x86, `"12"` = ARM64).
+`randomize_ids` randomizes the `mac` per device.
+
+**Make your own:** copy the matching defaults template —
+`profiles/android8-emulator.json` or `profiles/windows10-vm.json` (each lists every
+field for that OS) — and edit the values. **Android and Windows** are fully
+profile-driven; **Linux** honors `os_version` but not the other hardware fields.
+
+---
+
+## 9. Other commands
 
 ```powershell
 python pytune.py -h                 # list all subcommands
@@ -547,6 +636,18 @@ TLS-inspecting proxy blocks the driver download. Avoid it entirely — use the
 conda isn't initialized for your shell. Run `conda init powershell`, reopen the
 terminal, then activate. Or prefix commands with
 `conda run --no-capture-output -n pytune ...`.
+
+**`enroll_intune failed: ... maybe enrollment restriction?`**
+This is pytune's **generic** message for *any* failed Intune enrollment — it is
+**not** proof of the 15-device cap. bulk_enroll now words it honestly: if it hits on
+a user's **first** device (0 enrolled this run), it says *"blocked on its first
+device — not the per-run cap."* Real causes to check, in order: a **profile/OS
+mismatch** (a Windows profile enrolled as Android, or vice-versa — let `--profile`
+set the OS, don't override with a wrong `--os`); the user already at the cap from a
+**previous run**; an **Intune enrollment restriction** (Devices → Enrollment →
+Enrollment restrictions) scoped to that user/platform; or a **licensing / MDM-scope**
+gap. Re-run that user with **`-v`** to see the real `AADSTS…`/HTTP error instead of
+the generic line.
 
 **`provision_users.py`: a user is created but `licensed=False`**
 Usually a transient Graph throttle during license assignment — most often

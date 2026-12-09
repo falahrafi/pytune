@@ -22,9 +22,23 @@ class Windows(Device):
         super().__init__(logger, os, device_name, deviceid, uid, tenant, prt, session_key, proxy)
         self.os_version = '10.0.19045.2006'
         self.ssp_version = self.os_version
-        self.checkin_url = 'https://r.manage.microsoft.com/devicegatewayproxy/cimhandler.ashx'        
+        self.checkin_url = 'https://r.manage.microsoft.com/devicegatewayproxy/cimhandler.ashx'
         self.provider_name = 'WindowsEnrollment'
         self.cname = 'ConfigMgrEnroll'
+
+        # Device attributes reported to Intune. Defaults mimic a Windows 10 22H2 VM;
+        # override any of them with a profile (see --profile / Device.apply_profile).
+        self.manufacturer = 'Microsoft Corporation'
+        self.model = 'VMware7.1'
+        self.oem = 'Microsoft Corporation'
+        self.device_type = 'VMware 7.1'
+        self.hardware_version = 'Hyper-V UEFI Release v4.0'
+        self.firmware_version = 'VMW71.00V.00000000.000.0000000000'
+        self.os_platform = 'Windows 10 Enterprise'
+        self.os_edition = '4'
+        self.processor_arch = '9'
+        self.mac = '00-00-00-00-00-00'
+        self.language = 'en-US'
     
     def get_enrollment_token(self, refresh_token):
         if self.prt:
@@ -87,7 +101,7 @@ class Windows(Device):
                     </ac:ContextItem>
                     REPLACE_ZEROTOUCH_PROVISIONING
                     <ac:ContextItem Name="Locale">
-                        <ac:Value>en-US</ac:Value>
+                        <ac:Value>{self.language}</ac:Value>
                     </ac:ContextItem>
                     <ac:ContextItem Name="TargetedUserLoggedIn">
                         <ac:Value>false</ac:Value>
@@ -102,8 +116,8 @@ class Windows(Device):
                         <ac:Value>{self.device_name}</ac:Value>
                     </ac:ContextItem>
                     <ac:ContextItem Name="MAC">
-                        <ac:Value>00-00-00-00-00-00</ac:Value>
-                    </ac:ContextItem>     
+                        <ac:Value>{self.mac}</ac:Value>
+                    </ac:ContextItem>
                     <ac:ContextItem Name="DeviceID">
                         <ac:Value>{deviceid}</ac:Value>
                     </ac:ContextItem>
@@ -263,7 +277,7 @@ class Windows(Device):
             },
             f"./Vendor/MSFT/WindowsLicensing/Edition": {
                 "Format": "int",
-                "Data": "4"
+                "Data": self.os_edition
             },
             f"./Vendor/MSFT/Update/LastSuccessfulScanTime": {
                 "Format": "chr",
@@ -279,19 +293,19 @@ class Windows(Device):
             },
             f"./DevInfo/Man": {
                 "Format": "chr",
-                "Data": "Microsoft Corporation"
+                "Data": self.manufacturer
             },
             f"./Device/DevInfo/Lang": {
                 "Format": "chr",
-                "Data": "en-US"
+                "Data": self.language
             },
             f"./DevInfo/Lang": {
                 "Format": "chr",
-                "Data": "en-US"
+                "Data": self.language
             },
             f"./Device/DevDetail/Ext/Microsoft/OSPlatform": {
                 "Format": "chr",
-                "Data": "Windows 10 Enterprise"
+                "Data": self.os_platform
             },
             f"./Device/Vendor/MSFT/DeviceInformation/Version": {
                 "Format": "chr",
@@ -299,20 +313,20 @@ class Windows(Device):
             },
             f"./DevInfo/Mod": {
                 "Format": "chr",
-                "Data": "VMware7.1"
-            },     
+                "Data": self.model
+            },
             f"./Vendor/MSFT/DeviceStatus/OS/Edition": {
                 "Format": "int",
-                "Data": "4"
+                "Data": self.os_edition
             },
             f"./DevDetail/FwV": {
                 "Format": "chr",
-                "Data": "VMW71.00V.00000000.000.0000000000"
-            },  
+                "Data": self.firmware_version
+            },
             f"./DevDetail/Ext/Microsoft/OSPlatform": {
                 "Format": "chr",
-                "Data": "Windows 10 Enterprise"
-            },    
+                "Data": self.os_platform
+            },
             f"./DevDetail/Ext/Microsoft/DNSComputerName": {
                 "Format": "chr",
                 "Data": self.device_name
@@ -323,19 +337,19 @@ class Windows(Device):
             },
             f"./Device/DevDetail/HwV": {
                 "Format": "chr",
-                "Data": "Hyper-V UEFI Release v4.0"
+                "Data": self.hardware_version
             },
             f"./Device/DevDetail/DevTyp": {
                 "Format": "chr",
-                "Data": "VMware 7.1"
+                "Data": self.device_type
             },
             f"./Device/DevDetail/OEM": {
                 "Format": "chr",
-                "Data": "Microsoft Corporation"
+                "Data": self.oem
             },
             f"./DevDetail/Ext/Microsoft/ProcessorArchitecture": {
                 "Format": "int",
-                "Data": "9"
+                "Data": self.processor_arch
             },
             f"./Vendor/MSFT/DMClient/HWDevID": {
                 "Format": "chr",

@@ -1,0 +1,21 @@
+{
+  "name": "Android 8.1 emulator (pytune default)",
+  "_comment": "The built-in default values, written out as a profile for reference. Every field a profile can set is shown here. Omit any field to keep pytune's default. Set randomize_ids true to give each device unique hardware identifiers.",
+  "os": "Android",
+  "os_version": "8.2.0",
+  "api_level": 27,
+  "manufacturer": "Google",
+  "model": "Android SDK built for x86",
+  "oem": "Google Android SDK built for x86",
+  "device_type": "sdk_gphone_x86",
+  "hardware_version": "ranchu",
+  "build_number": "OSM1.180201.007",
+  "serial_number": "PYTUNE",
+  "imei": "00000000000000",
+  "wifi_mac": "02:00:00:44:55:66",
+  "security_patch": "2018-01-05",
+  "processor_arch": "x86",
+  "language": "en-US",
+  "android_id": "371a184e7e106668",
+  "randomize_ids": false
+}

@@ -34,6 +34,7 @@ Examples:
 
 import argparse
 import csv
+import json
 import os
 import random
 import shutil
@@ -283,16 +284,17 @@ def _all_ok(results, stopped):
         r["enrolled"] and (r["checked_in"] in (None, True)) for r in results)
 
 
-def _run_ropc_device(name, osname, upn, pw, outdir, do_checkin, verbose, step):
+def _run_ropc_device(name, osname, upn, pw, outdir, do_checkin, verbose, step, profile=None):
     """Enroll one device for an MFA-exempt user via username/password. Returns rec."""
     pfx = f"{name}.pfx"
     mdm = f"{name}_mdm.pfx"
+    prof = ["--profile", profile] if profile else []
     rec = {"name": name, "user": upn, "registered": False, "enrolled": False,
            "checked_in": None, "note": ""}
     try:
         step("entra_join")
         ok, out = pytune_cmd("entra_join", "-o", osname, "-d", name,
-                             "-u", upn, "-p", pw, cwd=outdir)
+                             "-u", upn, "-p", pw, *prof, cwd=outdir)
         if verbose:
             log(out.rstrip())
         if not ok or not os.path.isfile(os.path.join(outdir, pfx)):
@@ -301,7 +303,7 @@ def _run_ropc_device(name, osname, upn, pw, outdir, do_checkin, verbose, step):
 
         step("enroll_intune")
         ok, out = pytune_cmd("enroll_intune", "-o", osname, "-d", name,
-                             "-u", upn, "-p", pw, "-c", pfx, cwd=outdir)
+                             "-u", upn, "-p", pw, "-c", pfx, *prof, cwd=outdir)
         if verbose:
             log(out.rstrip())
         if not ok or not os.path.isfile(os.path.join(outdir, mdm)):
@@ -311,7 +313,7 @@ def _run_ropc_device(name, osname, upn, pw, outdir, do_checkin, verbose, step):
         if do_checkin:
             rec["checked_in"] = False
             step("checkin")
-            ok, out = pytune_cmd("checkin", "-o", osname, "-d", name, "-m", mdm, cwd=outdir)
+            ok, out = pytune_cmd("checkin", "-o", osname, "-d", name, "-m", mdm, *prof, cwd=outdir)
             if verbose:
                 log(out.rstrip())
             if not ok:
@@ -355,6 +357,7 @@ def run_multiuser(args, outdir):
     with new_progress() as progress:
         task = progress.add_task("starting", total=total)
         for upn, pw in users:
+            user_ok = 0
             for d in range(args.per_user):
                 done += 1
                 name = gen_name(args.os, args.name_style, args.prefix)
@@ -366,7 +369,7 @@ def run_multiuser(args, outdir):
                     progress.update(task, description=f"[{_d}/{total}] {_u} {_n}: {desc}")
 
                 rec = _run_ropc_device(name, args.os, upn, pw, outdir,
-                                       args.checkin, args.verbose, step)
+                                       args.checkin, args.verbose, step, args.profile)
                 results.append(rec)
                 progress.advance(task)
                 if rec["note"]:
@@ -382,16 +385,23 @@ def run_multiuser(args, outdir):
                         if skipped > 0:
                             progress.advance(task, skipped)
                             done += skipped
-                        log(f"[yellow][*] {upn} reached the Intune device cap; "
-                            f"skipping {skipped} more device(s) and moving to the next user.[/yellow]"
-                            if HAVE_RICH else
-                            f"[*] {upn} reached the Intune device cap; "
-                            f"skipping {skipped} more and moving to the next user.")
+                        if user_ok:
+                            # enrolled some this run, then hit the wall -> genuine 15 cap
+                            msg = (f"{upn} reached the Intune device cap after {user_ok} "
+                                   f"device(s); skipping {skipped} more and moving to the next user.")
+                        else:
+                            # failed on the very first device -> NOT the per-run cap
+                            msg = (f"{upn} was blocked on its first device — not the per-run cap. "
+                                   f"Could be a device cap from a previous run, an Intune enrollment "
+                                   f"restriction, a licensing/MDM-scope issue, or a profile/OS mismatch. "
+                                   f"Skipping this user; re-run with -v to see the real error.")
+                        log(f"[yellow][*] {msg}[/yellow]" if HAVE_RICH else f"[*] {msg}")
                         break
                     if not args.continue_on_error:
                         stopped = True
                         break
                 else:
+                    user_ok += 1
                     log(f"[green][+][/green] {name} ({upn})" if HAVE_RICH
                         else f"[+] {name} ({upn})")
             if stopped:
@@ -416,7 +426,8 @@ def main():
                         "username/password (users must be MFA-exempt)")
     p.add_argument("--per-user", type=int, default=15,
                    help="devices per user in --users-file mode (Intune cap is 15)")
-    p.add_argument("-o", "--os", default="Android", choices=["Android", "Windows", "Linux"], help="device OS")
+    p.add_argument("-o", "--os", default=None, choices=["Android", "Windows", "Linux"],
+                   help="device OS (default: inferred from --profile's \"os\", else Android)")
     p.add_argument("--name-style", default="custom", choices=["custom", "model", "hostname"],
                    help="device naming scheme (custom -> <prefix>-<random>, e.g. LoadTest-3f9a1c)")
     p.add_argument("--prefix", default="LoadTest", help="name prefix (used by --name-style custom)")
@@ -432,6 +443,9 @@ def main():
     p.add_argument("-v", "--verbose", action="store_true",
                    help="print full pytune/roadtx output for each device")
     p.add_argument("--seed", type=int, default=None, help="RNG seed for reproducible names")
+    p.add_argument("--profile", default=None,
+                   help="device attribute profile JSON applied to every device (see profiles/, "
+                        "e.g. profiles/android15.json)")
     args = p.parse_args()
 
     if args.seed is not None:
@@ -460,6 +474,33 @@ def main():
     os.makedirs(outdir, exist_ok=True)
     report_dir = os.path.abspath(args.report_dir)
     print(f"[*] output directory: {outdir}")
+
+    # resolve the device profile to an absolute path (pytune runs with cwd=outdir,
+    # so a relative --profile would otherwise be looked up in the wrong place)
+    profile_os = None
+    if args.profile:
+        args.profile = os.path.abspath(args.profile)
+        if not os.path.isfile(args.profile):
+            sys.exit(f"[!] profile not found: {args.profile}")
+        try:
+            with open(args.profile) as f:
+                profile_os = (json.load(f) or {}).get("os")
+        except (OSError, ValueError) as e:
+            sys.exit(f"[!] could not read profile {args.profile}: {e}")
+        if profile_os:
+            profile_os = str(profile_os).strip().capitalize()  # windows -> Windows
+        print(f"[*] device profile: {args.profile}")
+
+    # Reconcile the OS. The profile implies an OS, so you don't have to pass --os;
+    # if you pass both, they must agree (a Windows profile on Android devices
+    # enrolls junk that Intune rejects).
+    if args.os and profile_os and args.os != profile_os:
+        sys.exit(f"[!] --os {args.os} but profile is for {profile_os}. "
+                 f"Drop --os (it's inferred from the profile) or pick a matching profile.")
+    if not args.os:
+        args.os = profile_os or "Android"
+        if profile_os:
+            print(f"[*] OS inferred from profile: {args.os}")
 
     # ---- multi-user mode: username/password (ROPC); users must be MFA-exempt ----
     if args.users_file:
@@ -490,6 +531,7 @@ def main():
     results = []  # list of records (see below)
     used = set()
     stopped = False
+    prof = ["--profile", args.profile] if args.profile else []
 
     with new_progress() as progress:
         task = progress.add_task("starting", total=args.count)
@@ -523,7 +565,7 @@ def main():
 
                 step("entra_join")
                 ok, out = pytune_cmd("entra_join", "-o", args.os, "-d", name,
-                                     "-f", TOKENFILE, cwd=outdir)
+                                     "-f", TOKENFILE, *prof, cwd=outdir)
                 if args.verbose:
                     log(out.rstrip())
                 if not ok or not os.path.isfile(os.path.join(outdir, pfx)):
@@ -540,7 +582,7 @@ def main():
 
                 step("enroll_intune")
                 ok, out = pytune_cmd("enroll_intune", "-o", args.os, "-d", name,
-                                     "-f", TOKENFILE, "-c", pfx, cwd=outdir)
+                                     "-f", TOKENFILE, "-c", pfx, *prof, cwd=outdir)
                 if args.verbose:
                     log(out.rstrip())
                 if not ok or not os.path.isfile(os.path.join(outdir, mdm)):
@@ -552,7 +594,7 @@ def main():
                     rec["checked_in"] = False
                     step("checkin")
                     ok, out = pytune_cmd("checkin", "-o", args.os, "-d", name,
-                                         "-m", mdm, cwd=outdir)
+                                         "-m", mdm, *prof, cwd=outdir)
                     if args.verbose:
                         log(out.rstrip())
                     if not ok:
@@ -574,11 +616,16 @@ def main():
                     remaining = args.count - (i + 1)
                     if remaining > 0:
                         progress.advance(task, remaining)
-                    log(f"[yellow][*] this account reached the Intune device cap after "
-                        f"{i} enrolled; remaining {remaining} device(s) would all fail — "
-                        f"stopping.[/yellow]" if HAVE_RICH else
-                        f"[*] device cap reached after {i} enrolled; "
-                        f"stopping ({remaining} skipped).")
+                    enrolled_so_far = sum(1 for r in results if r["enrolled"])
+                    if enrolled_so_far:
+                        msg = (f"this account reached the Intune device cap after "
+                               f"{enrolled_so_far} enrolled; remaining {remaining} would fail — stopping.")
+                    else:
+                        msg = ("first device was blocked — not the per-run cap. Could be a device cap "
+                               "from a previous run, an Intune enrollment restriction, a licensing/"
+                               "MDM-scope issue, or a profile/OS mismatch. Stopping; re-run with -v "
+                               "for the real error.")
+                    log(f"[yellow][*] {msg}[/yellow]" if HAVE_RICH else f"[*] {msg}")
                     break
                 if not args.continue_on_error:
                     stopped = True

@@ -1,0 +1,18 @@
+{
+  "name": "Windows 10 VM (pytune default)",
+  "_comment": "The built-in Windows defaults (a Windows 10 22H2 VM), written out as a reference/template. Omit any field to keep the default. os_edition 4 = Enterprise; processor_arch 9 = x64.",
+  "os": "Windows",
+  "os_version": "10.0.19045.2006",
+  "os_platform": "Windows 10 Enterprise",
+  "os_edition": "4",
+  "manufacturer": "Microsoft Corporation",
+  "oem": "Microsoft Corporation",
+  "model": "VMware7.1",
+  "device_type": "VMware 7.1",
+  "hardware_version": "Hyper-V UEFI Release v4.0",
+  "firmware_version": "VMW71.00V.00000000.000.0000000000",
+  "processor_arch": "9",
+  "mac": "00-00-00-00-00-00",
+  "language": "en-US",
+  "randomize_ids": false
+}
