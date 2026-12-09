@@ -173,3 +173,8 @@ cython_debug/
 devices/
 bulk-reports/
 bulk_report_*.csv
+
+# provision_users.py secrets — NEVER commit
+.graph_auth
+users.csv
+users*.csv

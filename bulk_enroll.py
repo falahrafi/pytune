@@ -19,11 +19,17 @@ a timestamped CSV run report goes into --report-dir (default bulk-reports/).
 Run it inside your activated pytune environment (venv or conda) so `roadtx` and
 the right `python` are on PATH. See USAGE.md.
 
+Two modes:
+  * single-user (--count):   one device-code sign-in, N devices for that account.
+  * multi-user (--users-file): username/password per user from provision_users.py;
+    the users must be MFA-exempt. Enrolls --per-user devices for each.
+
 Examples:
     python bulk_enroll.py --count 5                       # enroll + check in each
     python bulk_enroll.py --count 10 --no-checkin         # enroll only, skip checkin
     python bulk_enroll.py --count 3 --name-style hostname --outdir ./fleet
     python bulk_enroll.py --count 5 --skip-auth          # reuse existing .roadtools_auth
+    python bulk_enroll.py --users-file users.csv --per-user 15   # many across users
 """
 
 import argparse
@@ -188,6 +194,21 @@ def _oneline(out):
     return (lines[-1][:200] if lines else "no output")
 
 
+def _is_cap_error(note):
+    """True if a failure looks like the Intune per-user device cap / enrollment restriction.
+
+    pytune surfaces the cap as a generic 'maybe enrollment restriction?' message.
+    This is an *expected* per-user boundary, not a real pipeline error — when we see
+    it we stop enrolling for that user (every further device would fail the same way).
+    """
+    n = (note or "").lower()
+    return ("enrollment restriction" in n
+            or "device cap" in n
+            or "maximum number of devices" in n
+            or "device limit" in n
+            or "quota" in n)
+
+
 def _report(results, outdir, report_dir, did_checkin, stopped):
     """Print a summary report and write a CSV into report_dir."""
     total = len(results)
@@ -201,25 +222,31 @@ def _report(results, outdir, report_dir, did_checkin, stopped):
     report_path = os.path.join(report_dir, f"bulk_report_{ts}.csv")
     with open(report_path, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["device_name", "registered", "enrolled", "checked_in", "note"])
+        w.writerow(["device_name", "user", "registered", "enrolled", "checked_in", "note"])
         for r in results:
             ci = "" if r["checked_in"] is None else ("yes" if r["checked_in"] else "no")
-            w.writerow([r["name"], "yes" if r["registered"] else "no",
+            w.writerow([r["name"], r.get("user", ""), "yes" if r["registered"] else "no",
                         "yes" if r["enrolled"] else "no", ci, r["note"]])
 
     def mark(v):
         return "[green]OK[/green]" if v else "[red]FAIL[/red]"
 
+    show_user = any(r.get("user") for r in results)
     if HAVE_RICH:
         table = Table(title="Bulk enrollment report", show_lines=False)
         table.add_column("Device", style="bold")
+        if show_user:
+            table.add_column("User")
         table.add_column("Registered", justify="center")
         table.add_column("Enrolled", justify="center")
         if did_checkin:
             table.add_column("Checked in", justify="center")
         table.add_column("Note", style="dim", overflow="fold")
         for r in results:
-            row = [_esc(r["name"]), mark(r["registered"]), mark(r["enrolled"])]
+            row = [_esc(r["name"])]
+            if show_user:
+                row.append(_esc(r.get("user", "")))
+            row += [mark(r["registered"]), mark(r["enrolled"])]
             if did_checkin:
                 row.append("-" if r["checked_in"] is None else mark(r["checked_in"]))
             row.append(_esc(r["note"]))
@@ -249,6 +276,130 @@ def _report(results, outdir, report_dir, did_checkin, stopped):
 
 
 # --------------------------------------------------------------------------- #
+# Multi-user (ROPC) mode
+# --------------------------------------------------------------------------- #
+def _all_ok(results, stopped):
+    return bool(results) and not stopped and all(
+        r["enrolled"] and (r["checked_in"] in (None, True)) for r in results)
+
+
+def _run_ropc_device(name, osname, upn, pw, outdir, do_checkin, verbose, step):
+    """Enroll one device for an MFA-exempt user via username/password. Returns rec."""
+    pfx = f"{name}.pfx"
+    mdm = f"{name}_mdm.pfx"
+    rec = {"name": name, "user": upn, "registered": False, "enrolled": False,
+           "checked_in": None, "note": ""}
+    try:
+        step("entra_join")
+        ok, out = pytune_cmd("entra_join", "-o", osname, "-d", name,
+                             "-u", upn, "-p", pw, cwd=outdir)
+        if verbose:
+            log(out.rstrip())
+        if not ok or not os.path.isfile(os.path.join(outdir, pfx)):
+            raise RuntimeError(f"entra_join failed: {_oneline(out)}")
+        rec["registered"] = True
+
+        step("enroll_intune")
+        ok, out = pytune_cmd("enroll_intune", "-o", osname, "-d", name,
+                             "-u", upn, "-p", pw, "-c", pfx, cwd=outdir)
+        if verbose:
+            log(out.rstrip())
+        if not ok or not os.path.isfile(os.path.join(outdir, mdm)):
+            raise RuntimeError(f"enroll_intune failed: {_oneline(out)}")
+        rec["enrolled"] = True
+
+        if do_checkin:
+            rec["checked_in"] = False
+            step("checkin")
+            ok, out = pytune_cmd("checkin", "-o", osname, "-d", name, "-m", mdm, cwd=outdir)
+            if verbose:
+                log(out.rstrip())
+            if not ok:
+                raise RuntimeError(f"checkin failed: {_oneline(out)}")
+            rec["checked_in"] = True
+    except RuntimeError as e:
+        rec["note"] = str(e)
+    return rec
+
+
+def _read_users(path):
+    if not os.path.isfile(path):
+        sys.exit(f"[!] users file not found: {path}")
+    users = []
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            upn = (row.get("upn") or "").strip()
+            pw = row.get("password") or ""
+            if not upn or not pw:
+                continue
+            if (row.get("licensed", "yes") or "yes").strip().lower() in ("yes", "true", "1"):
+                users.append((upn, pw))
+            else:
+                log(f"[yellow][!] skipping unlicensed user {upn}[/yellow]"
+                    if HAVE_RICH else f"[!] skipping unlicensed user {upn}")
+    if not users:
+        sys.exit("[!] no licensed users with credentials in the users file.")
+    return users
+
+
+def run_multiuser(args, outdir):
+    """Enroll --per-user devices for each user in --users-file via ROPC."""
+    users = _read_users(args.users_file)
+    total = len(users) * args.per_user
+    print(f"[*] {len(users)} user(s) x {args.per_user} device(s) = {total} {args.os} device(s)\n")
+
+    results = []
+    used = set()
+    stopped = False
+    done = 0
+    with new_progress() as progress:
+        task = progress.add_task("starting", total=total)
+        for upn, pw in users:
+            for d in range(args.per_user):
+                done += 1
+                name = gen_name(args.os, args.name_style, args.prefix)
+                while name in used or os.path.isfile(os.path.join(outdir, f"{name}.pfx")):
+                    name = gen_name(args.os, args.name_style, args.prefix)
+                used.add(name)
+
+                def step(desc, _n=name, _u=upn, _d=done):
+                    progress.update(task, description=f"[{_d}/{total}] {_u} {_n}: {desc}")
+
+                rec = _run_ropc_device(name, args.os, upn, pw, outdir,
+                                       args.checkin, args.verbose, step)
+                results.append(rec)
+                progress.advance(task)
+                if rec["note"]:
+                    log(f"[red][!] {name} ({upn}) FAILED:[/red] {_esc(rec['note'])}" if HAVE_RICH
+                        else f"[!] {name} ({upn}) FAILED: {rec['note']}")
+                    # Hit this user's Intune device cap? That's a per-user boundary,
+                    # not a run failure: skip this user's remaining devices (they'd
+                    # all fail the same way) and move on — regardless of
+                    # --continue-on-error. Also covers re-runs where the user
+                    # already had devices from an earlier batch.
+                    if _is_cap_error(rec["note"]):
+                        skipped = args.per_user - (d + 1)
+                        if skipped > 0:
+                            progress.advance(task, skipped)
+                            done += skipped
+                        log(f"[yellow][*] {upn} reached the Intune device cap; "
+                            f"skipping {skipped} more device(s) and moving to the next user.[/yellow]"
+                            if HAVE_RICH else
+                            f"[*] {upn} reached the Intune device cap; "
+                            f"skipping {skipped} more and moving to the next user.")
+                        break
+                    if not args.continue_on_error:
+                        stopped = True
+                        break
+                else:
+                    log(f"[green][+][/green] {name} ({upn})" if HAVE_RICH
+                        else f"[+] {name} ({upn})")
+            if stopped:
+                break
+    return results, stopped
+
+
+# --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
 def main():
@@ -258,7 +409,13 @@ def main():
         description="Bulk-enroll fake devices to Intune via pytune.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("-n", "--count", type=int, required=True, help="number of devices to enroll")
+    p.add_argument("-n", "--count", type=int, default=None,
+                   help="number of devices (single-user mode; mutually exclusive with --users-file)")
+    p.add_argument("--users-file", default=None,
+                   help="CSV from provision_users.py (upn,password,licensed); enroll per user via "
+                        "username/password (users must be MFA-exempt)")
+    p.add_argument("--per-user", type=int, default=15,
+                   help="devices per user in --users-file mode (Intune cap is 15)")
     p.add_argument("-o", "--os", default="Android", choices=["Android", "Windows", "Linux"], help="device OS")
     p.add_argument("--name-style", default="custom", choices=["custom", "model", "hostname"],
                    help="device naming scheme (custom -> <prefix>-<random>, e.g. LoadTest-3f9a1c)")
@@ -285,9 +442,32 @@ def main():
     if not os.path.isfile(PYTUNE):
         sys.exit(f"[!] cannot find pytune.py next to this script ({PYTUNE})")
 
+    if bool(args.count) == bool(args.users_file):
+        sys.exit("[!] specify exactly one of --count (single-user) or --users-file (multi-user).")
+
+    # Intune's hard ceiling is 15 devices per user; nothing above that can ever
+    # enroll, so clamp rather than burn guaranteed-fail attempts. (The tenant's
+    # actual limit may be lower — that case is handled at runtime by skipping to
+    # the next user when an enrollment restriction is hit.)
+    if args.users_file and args.per_user > 15:
+        print(f"[!] --per-user {args.per_user} exceeds Intune's hard cap of 15 devices/user; "
+              f"clamping to 15.")
+        args.per_user = 15
+    if args.users_file and args.per_user < 1:
+        sys.exit("[!] --per-user must be at least 1.")
+
     outdir = os.path.abspath(args.outdir)
     os.makedirs(outdir, exist_ok=True)
+    report_dir = os.path.abspath(args.report_dir)
     print(f"[*] output directory: {outdir}")
+
+    # ---- multi-user mode: username/password (ROPC); users must be MFA-exempt ----
+    if args.users_file:
+        results, stopped = run_multiuser(args, outdir)
+        _report(results, outdir, report_dir, args.checkin, stopped)
+        sys.exit(0 if _all_ok(results, stopped) else 1)
+
+    # ---- single-user mode: one device-code sign-in ----
     print(f"[*] roadtx: {' '.join(ROADTX)}")
     print(f"[*] enrolling {args.count} x {args.os} device(s)\n")
 
@@ -387,6 +567,19 @@ def main():
                     else f"[!] {name} FAILED: {e}")
                 results.append(rec)
                 progress.advance(task)
+                # Single-user mode: all devices belong to the one signed-in user,
+                # so once their Intune cap is hit every remaining device would fail
+                # the same way. Stop early (continuing is pointless here).
+                if _is_cap_error(rec["note"]):
+                    remaining = args.count - (i + 1)
+                    if remaining > 0:
+                        progress.advance(task, remaining)
+                    log(f"[yellow][*] this account reached the Intune device cap after "
+                        f"{i} enrolled; remaining {remaining} device(s) would all fail — "
+                        f"stopping.[/yellow]" if HAVE_RICH else
+                        f"[*] device cap reached after {i} enrolled; "
+                        f"stopping ({remaining} skipped).")
+                    break
                 if not args.continue_on_error:
                     stopped = True
                     break
@@ -395,12 +588,8 @@ def main():
             results.append(rec)
             progress.advance(task)
 
-    _report(results, outdir, os.path.abspath(args.report_dir), args.checkin, stopped)
-
-    all_ok = results and all(
-        r["enrolled"] and (r["checked_in"] in (None, True)) for r in results
-    ) and not stopped
-    sys.exit(0 if all_ok else 1)
+    _report(results, outdir, report_dir, args.checkin, stopped)
+    sys.exit(0 if _all_ok(results, stopped) else 1)
 
 
 if __name__ == "__main__":

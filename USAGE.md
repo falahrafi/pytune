@@ -28,7 +28,7 @@ this is the whole thing:
 
 ```powershell
 # 1. get the code
-git clone <your-fork-url> pytune
+git clone https://github.com/falahrafi/pytune.git
 cd pytune
 
 # 2. isolated environment + dependencies (includes roadtx)
@@ -296,12 +296,201 @@ Notes:
   Under conda without activation, prefix with `conda run --no-capture-output -n pytune ...`.
 - If a token refresh fails mid-run (e.g. the refresh token expired or Conditional
   Access demands re-auth), re-run without `--skip-auth` to sign in again.
+- **15-device cap:** a single device-code account can hold at most 15 Intune devices.
+  If `--count` (plus any it already has) exceeds that, the script enrolls up to the
+  cap, then stops early with a clear message rather than failing device after device.
+  To go past 15, use the multi-user flow (§7).
 - Devices appear in the Intune console after the usual propagation delay — see
   Troubleshooting.
 
 ---
 
-## 7. Other commands
+## 7. Large-scale automation across many users — `provision_users.py`
+
+One user can enroll at most **15** devices (Intune's per-user cap). To go beyond
+that, enroll across multiple users. `provision_users.py` creates licensed test
+users in **your own tenant** (e.g. `loadtest001@<you>.onmicrosoft.com`), and
+`bulk_enroll.py --users-file` then enrolls devices for each — **non-interactively**.
+
+The whole pipeline needs **one** interactive admin sign-in (to create the users);
+device enrollment afterwards uses username/password, so it must be unblocked by a
+one-time MFA exemption (below).
+
+> **Capacity math.** Each licensed user enrolls up to 15 devices, so
+> `devices = licensed users × 15`. For ~1000 devices you need ~67 licensed users.
+> Check free seats with `--list-skus` before you commit to a target.
+
+### Two scripts, one handoff file
+
+The pipeline is deliberately split so it's **resumable** — a crash never wastes a
+created (paid-for) user:
+
+1. **`provision_users.py`** creates licensed users and writes them to `users.csv`.
+   The users are real accounts that persist between runs.
+2. **`bulk_enroll.py --users-file users.csv`** reads that file and enrolls devices.
+   Re-run it as often as you like against the same `users.csv`; each run just adds
+   more devices (up to the per-user cap). If enrollment errors out, the users still
+   exist — just re-run step 2.
+
+### Step 1 — create the users
+
+```powershell
+# see which licenses include Intune and how many seats are free
+python provision_users.py --count 10 --list-skus
+
+# create 10 users, auto-pick an Intune SKU, write users.csv
+python provision_users.py --count 10
+```
+
+You sign in once as admin (device code + MFA). It creates the users in a security
+group (`pytune-loadtest`), assigns an Intune license to each, and writes
+`users.csv` (`upn,password,licensed`).
+
+The created users are **identifiable** three ways, so you can find or bulk-select
+them later (and clean them up): the UPN prefix (`loadtest…`), the security group
+(`pytune-loadtest`), and a **Department** stamp (`pytune-loadtest`) — in the Intune
+/ Entra user list, add or filter the *Department* column to isolate them. Change
+these with `--prefix`, `--group`, `--department`.
+
+**Validate small, then scale.** Create a couple of users first and prove the whole
+chain (including check-in) works before committing to dozens:
+
+```powershell
+# create 2 users to validate the pipeline
+python provision_users.py --count 2
+
+# ... do the MFA exemption (Step 2), then a small enroll run (Step 3) ...
+
+# happy? add 25 MORE users (loadtest003..027) WITHOUT overwriting the first 2
+python provision_users.py --count 25 --start-index 3 --append --skip-auth
+```
+
+`--append` adds rows to the existing `users.csv` instead of overwriting it, and
+`--start-index 3` continues the numbering from where you left off (so UPNs don't
+collide). `--skip-auth` reuses the admin token from the first run (`.graph_auth`)
+so you don't sign in again.
+
+Useful flags: `--count N`, `--start-index N` (first `NNN` in the UPN),
+`--append` (extend `users.csv` rather than overwrite), `--sku <PartNumber>`
+(pick a specific license), `--prefix`, `--group`, `--department`, `--job-title`,
+`--usage-location`, `--password` (fixed instead of random per user),
+`--skip-auth` (reuse `.graph_auth`), `--dry-run` (preview, no changes),
+`--list-skus` (list Intune SKUs and exit). `python provision_users.py -h` for all.
+
+### Step 2 — exempt the test users from MFA (one-time, portal)
+
+Username/password (ROPC) auth **can't satisfy MFA**, so the test group must be
+excluded from **every** MFA / Conditional Access policy that would otherwise apply.
+This is the step that trips people up — read it carefully, because enrollment
+touches **two** separate Microsoft resources and a partial exclusion blocks the
+second one.
+
+**What "two resources" means.** A full enroll does:
+- `entra_join` → talks to **device registration** (`enterpriseregistration.windows.net`)
+- `enroll_intune` → talks to the **Microsoft Intune Enrollment** app
+  (`enrollment.manage.microsoft.com`)
+
+If your exclusion only covers the first, you'll see **registration succeed but
+enrollment fail** with `AADSTS50079` / `interaction_required` — the classic symptom
+of "I excluded the group but it still asks for MFA." The exclusion has to cover the
+policy that gates **Intune Enrollment** too.
+
+**First: is it Security Defaults or Conditional Access?**
+Entra → **Overview → Properties → Manage security defaults**.
+- **Security Defaults = Enabled** → MFA is enforced tenant-wide and **can't exclude
+  a group**. Switch it **off** and use a Conditional Access policy instead (your A5
+  tenant includes CA). Demo tenants only; see the warning below.
+- **Security Defaults = Disabled** → you're on Conditional Access; go to the next step.
+
+**Find which policy is blocking (do this first — don't guess).**
+The enrollment call is **non-interactive** (ROPC), so look in the right place:
+Entra → **Monitoring & health → Sign-in logs** → **User sign-ins
+(non-interactive)** tab → filter to a test user (e.g. `loadtest001@…`). Open the
+failed sign-in against the **Microsoft Intune Enrollment** app and read its
+**Conditional Access** tab — it names the exact policy, its **Grant controls**
+(you're looking for `Mfa`), and **Result: Failure**. That policy name is your
+target. (The *interactive* tab only shows the registration legs, which succeed —
+don't be fooled by those.)
+
+**Exclude the group from that policy.**
+Entra → **Protection → Conditional Access → Policies** → open the policy the log
+named → **Assignments → Users → Exclude** tab → check **Users and groups** →
+**Select excluded users and groups** → pick **`pytune-loadtest`** → **Save**.
+Repeat for any other policy with a `Mfa` grant control if a later run surfaces one.
+
+Two things you'll see on that policy page — both are fine:
+- **Anti-lockout prompt on Save.** A red *"Don't lock yourself out!"* banner appears
+  every time you save a CA policy. Leave the default **"Exclude current user,
+  admin@… , from this policy"** selected so your admin can't be locked out, then
+  Save. It's a standard safety prompt, unrelated to the `pytune-loadtest` exclusion.
+- **Leave the Enable state as-is.** Add the group exclusion only — don't flip the
+  policy to **Off** (that disables it for your real users too) or to **Report-only**
+  (then it stops enforcing for everyone). The group exclusion is the surgical fix:
+  the policy keeps protecting real users, only the test group is exempt.
+
+> This is a deliberate security relaxation for throwaway test accounts on a tenant
+> you control. Don't do it for real users, and clean the accounts up afterwards.
+> If the blocking policy is clearly scoped to real principals (e.g. a *"MFA for
+> partners and vendors"* policy), confirm your `loadtest…` accounts really are the
+> intended exemption before saving.
+
+### Step 3 — enroll across all users
+
+```powershell
+# small validation run first (2 devices per user)
+python bulk_enroll.py --users-file users.csv --per-user 2
+
+# full run once validated
+python bulk_enroll.py --users-file users.csv --per-user 15 --continue-on-error
+```
+
+For each licensed user it enrolls `--per-user` devices (default 15) with
+username/password — no device code, no roadtx. The run report gains a **User**
+column so you can see which devices belong to which account. `--continue-on-error`
+is recommended here so one user hitting a *non-cap* failure doesn't halt the batch.
+
+#### The 15-device cap, and what happens on re-runs
+
+Intune allows at most **15 devices per user** (hard ceiling; your tenant's limit may
+be lower). Two things to understand:
+
+- **`--per-user` is a per-run count, not a "top up to N" target.** The script
+  enrolls that many devices *this run* — it doesn't look at how many the user already
+  has. So if a user already has 2 devices from an earlier run and you run again with
+  `--per-user 15`, it tries to add **15 more** (→ 17) and hits the cap on the 14th.
+- **The script handles the cap gracefully.** When a user hits the cap, it logs it,
+  **skips that user's remaining devices** (they'd all fail the same way) and moves to
+  the next user — it does *not* burn attempts or halt the run. `--per-user` above 15
+  is auto-clamped to 15 with a warning.
+
+So re-running a batch that includes already-populated users is safe — those users
+just top out early (a couple of skipped attempts) while fresh users fill to 15.
+
+**To scale cleanly, prefer fresh users over re-running old ones.** Your 2 validation
+users already hold a few devices; the tidiest path to more capacity is to *add* users
+and let each fresh one take a full 15:
+
+```powershell
+# add 25 fresh users (loadtest003..027) to the same users.csv
+python provision_users.py --count 25 --start-index 3 --append --skip-auth
+
+# enroll 15 each; the 2 old users top out early & are skipped, the 25 new fill up
+python bulk_enroll.py --users-file users.csv --per-user 15 --continue-on-error
+```
+
+If you specifically want the 2 validation users topped up to 15 as well, that happens
+automatically in the run above — they just contribute ~13 each instead of 15, and the
+cap-skip covers the overflow.
+
+### Cleanup
+
+Retire/delete the devices in Intune and remove the test users/group in Entra when
+you're done. `users.csv` and `.graph_auth` hold credentials/tokens — they're
+git-ignored; delete them when finished.
+
+---
+
+## 8. Other commands
 
 ```powershell
 python pytune.py -h                 # list all subcommands
@@ -320,8 +509,22 @@ above.
 ## Troubleshooting
 
 **`AADSTS50076: ... must use multi-factor authentication`**
-The account requires MFA; password/ROPC auth can't satisfy it. Use the roadtx
-**device-code** flow (§2b).
+The account requires MFA; password/ROPC auth can't satisfy it. For single/bulk
+device-code runs use the roadtx **device-code** flow (§2b). For the multi-user
+ROPC pipeline (§7), exclude the test group from MFA (§7 Step 2).
+
+**`AADSTS50079: ... must use multi-factor authentication` / `interaction_required`
+during the multi-user run — registration OK but enrollment FAIL**
+Your MFA exclusion doesn't cover the **Intune Enrollment** app. `entra_join`
+(device registration) isn't behind the policy, but `enroll_intune`
+(`enrollment.manage.microsoft.com`) still is. Add `pytune-loadtest` to the
+**Exclude** list of the Conditional Access policy that gates Intune /
+*All resources* — and if Security Defaults is enabled, turn it off and use CA
+instead (it can't exclude a group). To find the exact policy, look in **Sign-in
+logs → User sign-ins (non-interactive)** (the enrollment call is ROPC, so it's
+*not* on the interactive tab) → open the **Microsoft Intune Enrollment** failure →
+**Conditional Access** tab. Full walkthrough: §7 Step 2. Then re-run the same
+`bulk_enroll.py --users-file` command — no code change needed, nothing is wasted.
 
 **`AADSTS70000: Provided grant is invalid or malformed` (during enroll)**
 The refresh token in `.roadtools_auth` was issued for the wrong client. The PRT
@@ -344,6 +547,17 @@ TLS-inspecting proxy blocks the driver download. Avoid it entirely — use the
 conda isn't initialized for your shell. Run `conda init powershell`, reopen the
 terminal, then activate. Or prefix commands with
 `conda run --no-capture-output -n pytune ...`.
+
+**`provision_users.py`: a user is created but `licensed=False`**
+Usually a transient Graph throttle during license assignment — most often
+`409 ... concurrent requests being made to the tenant` or `429`. The script now
+**auto-retries** these with backoff, so it should be rare. If one still slips
+through (you'll see it in the summary and as `licensed=no` in `users.csv`), and a
+seat is still free for that SKU, either re-assign the license in the portal
+(Entra → **Users → <user> → Licenses → + Assignments**) and change that row's last
+column in `users.csv` to `yes`, or just leave it — `bulk_enroll.py` skips
+unlicensed users automatically. A `licensed=False` is *not* a capacity problem
+unless `--list-skus` shows 0 seats free.
 
 **Device appears in Entra ID but not in Intune**
 Usually just propagation lag — the Intune admin center can trail Entra by
